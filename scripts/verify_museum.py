@@ -64,9 +64,18 @@ _MAGIC: List[tuple] = [
 ]
 
 # Per-museum transport overrides: relax transport only, never checks A–D.
-# Add a museum slug here when a CDN requires extra headers.
+# Add a museum slug here when a CDN requires extra headers, or when the
+# client is deliberately slow (e.g. a courtesy rate limit) and needs more
+# than WALL_CLOCK_CAP to gather MIN_METADATA samples.
 _TRANSPORT_OVERRIDES: Dict[str, Dict[str, Any]] = {
     "rijks": {"extra_headers": {"Referer": "https://www.rijksmuseum.nl/"}},
+    "kunstmuseumbasel": {
+        "extra_headers": {"Referer": "https://sammlung.kunstmuseumbasel.ch/"},
+        # Sequential ID sweep at an 80s/request courtesy throttle — needs
+        # ~13min to gather MIN_METADATA=10 PD samples, well past the default
+        # cap, plus slack for non-public-domain ids the factory now skips.
+        "wall_clock_cap": 1200,
+    },
 }
 
 
@@ -169,7 +178,8 @@ def verify(slug: str) -> Dict[str, Any]:
         return _result("FAIL", f"Client construction failed: {exc}", checks, samples, image_results)
 
     # --- Phase 1: collect metadata sample ----------------------------------
-    deadline = time.monotonic() + WALL_CLOCK_CAP
+    wall_clock_cap = _TRANSPORT_OVERRIDES.get(slug, {}).get("wall_clock_cap", WALL_CLOCK_CAP)
+    deadline = time.monotonic() + wall_clock_cap
     bad_licence = False
     bad_url = False
     first_artwork = None

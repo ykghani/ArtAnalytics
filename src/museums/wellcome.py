@@ -6,6 +6,7 @@ API: https://api.wellcomecollection.org/catalogue/v2/images
   - License: mostly CC-BY (not CC0/public domain, but freely downloadable)
   - IIIF image URL: https://iiif.wellcomecollection.org/image/{id}/full/max/0/default.jpg
 """
+import re
 import time
 from dataclasses import dataclass, field
 from io import BytesIO
@@ -23,10 +24,26 @@ from ..utils import sanitize_filename, setup_logging
 
 WELLCOME_IMAGES_URL = "https://api.wellcomecollection.org/catalogue/v2/images"
 WELLCOME_IIIF_BASE = "https://iiif.wellcomecollection.org/image"
+_IIIF_ID_RE = re.compile(r"/image/([^/]+)/")
 
 
 def _wellcome_iiif_url(image_id: str) -> str:
     return f"{WELLCOME_IIIF_BASE}/{image_id}/full/max/0/default.jpg"
+
+
+def _extract_iiif_id(data: Dict[str, Any]) -> Optional[str]:
+    """The catalogue image record's own "id" is an opaque catalogue id, not
+    the IIIF identifier — the real one (e.g. "L0073383") is embedded in the
+    IIIF location's url, e.g. https://iiif.wellcomecollection.org/image/L0073383/info.json.
+    Using the catalogue id directly 404s every image request."""
+    for loc in data.get("locations") or []:
+        url = loc.get("url") or ""
+        match = _IIIF_ID_RE.search(url)
+        if match:
+            return match.group(1)
+    thumb_url = (data.get("thumbnail") or {}).get("url") or ""
+    match = _IIIF_ID_RE.search(thumb_url)
+    return match.group(1) if match else None
 
 
 class WellcomeArtworkFactory(ArtworkMetadataFactory):
@@ -63,7 +80,12 @@ class WellcomeArtworkFactory(ArtworkMetadataFactory):
                 license_id = license_obj.get("id", "")
 
             is_pd = license_id in ("pdm", "cc0")
-            iiif = _wellcome_iiif_url(image_id)
+            if not is_pd:
+                return None
+            iiif_id = _extract_iiif_id(data)
+            if not iiif_id:
+                return None
+            iiif = _wellcome_iiif_url(iiif_id)
 
             return ArtworkMetadata(
                 id=image_id,

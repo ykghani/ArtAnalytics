@@ -217,7 +217,8 @@ def get_museum_config(museum_id: str) -> Dict[str, Any]:
             "client_class": LOCClient,
             "processor_class": LOCImageProcessor,
             "tracker_class": LOCProgressTracker,
-            "format_filter": "poster",
+            # LOC dropped the original-format:poster facet (see src/museums/loc.py
+            # module docstring) — no format filter, crawls all digitized P&P items.
         },
         "rijks": {
             **base_config,

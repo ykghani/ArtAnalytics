@@ -904,7 +904,7 @@ class GETTYArtworkFactory(ArtworkMetadataFactory):
 #
 # The client (src/museums/kunstmuseumbasel.py) fetches an item page and hands
 # this factory the already-extracted `item` dict from
-# `props.pageProps.data.item` (docs/kunstmuseum-basel.md §4). Field values are
+# `props.pageProps.data.item` (docs/kunstmuseumbasel.md §4). Field values are
 # MuseumPlus i18n label objects (`{"LabelTxt_en": ..., "LabelTxt": ...}`),
 # hence the `_kmb_label` helper.
 # ---------------------------------------------------------------------------
@@ -954,7 +954,7 @@ def _kmb_is_public_domain(rights_text: Optional[str]) -> bool:
 
 class KunstmuseumBaselArtworkFactory(ArtworkMetadataFactory):
     """Factory for creating Kunstmuseum Basel artwork metadata from a single
-    item record (see module docstring above and docs/kunstmuseum-basel.md)."""
+    item record (see module docstring above and docs/kunstmuseumbasel.md)."""
 
     def __init__(self):
         super().__init__("kunstmuseumbasel")
@@ -987,6 +987,8 @@ class KunstmuseumBaselArtworkFactory(ArtworkMetadataFactory):
             medium = _kmb_label(item.get("ObjDetailMaterialTechniqueTxt"))
             description = _kmb_label(item.get("ObjDetailDescriptionTxt"))
             rights_text = _kmb_label(item.get("ObjDetailRightsTxt"))
+            if not _kmb_is_public_domain(rights_text):
+                return None
 
             thumb_path, full_path = _kmb_extract_image_paths(item)
             if not full_path:
@@ -1020,7 +1022,7 @@ class KunstmuseumBaselArtworkFactory(ArtworkMetadataFactory):
                 medium=medium,
                 dimensions=dimensions,
                 description=description,
-                is_public_domain=_kmb_is_public_domain(rights_text),
+                is_public_domain=True,
                 credit_line=rights_text,
                 primary_image_url=primary_image_url,
                 image_urls=image_urls,

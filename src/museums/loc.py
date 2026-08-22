@@ -1,12 +1,29 @@
 """Library of Congress museum client.
 
-Collection: Prints & Photographs (https://www.loc.gov/pictures/?fo=json)
-Pagination: sp=1, sp=2, … (page number, c=100 items per page)
-Rights filter: items with "no known restrictions" in rights_advisory
-Image URL: highest-width file with "image-services/iiif" in URL, or largest JPEG fallback
-Format filter: optional fa=original-format:<value> facet (e.g. "poster", "photo", "print")
+Collection: Prints & Photographs, via the /pictures/search/ listing plus a
+per-item detail fetch (https://www.loc.gov/pictures/item/{id}/?fo=json).
+
+As of 2026-08, LOC's bare /pictures/?fo=json route (with an `at=` partial-
+response param) no longer serves search results — `at=results,pagination`
+now 500s unconditionally, and without it /pictures/ falls back to a generic
+homepage payload. /pictures/search/?fo=json still works, but its listing rows
+are a thin summary (no rights field, no full-res image URLs), so each item
+needs a second GET to its detail page for `resources` (image URLs) and
+`unrestricted` (public-domain flag).
+
+The `original-format:poster` facet used by the previous implementation no
+longer exists — LOC consolidated original-format values into coarse buckets
+(Photo/Print/Drawing, Book/Printed Material, etc.), none of which single out
+posters. Format filtering has been dropped; this now crawls the P&P
+division's full digitized set (fa=displayed:anywhere). `format_filter`, if
+set, is treated as a free-text `q=` search term rather than a format facet —
+a much looser match, not a substitute for the old facet.
+
+Pagination: sp=1, sp=2, … (page number, c=100 items per page); total comes
+from `search.hits` (no `pagination` object on this endpoint).
+Rights filter: detail page's top-level `unrestricted` boolean.
+Image URL: best of resources[0]'s larger/large/medium/small CDN URLs.
 """
-import re
 import time
 from dataclasses import dataclass, field
 from io import BytesIO
@@ -21,54 +38,19 @@ from ..config import settings
 from ..download.progress_tracker import BaseProgressTracker
 from ..utils import sanitize_filename, setup_logging
 
-LOC_SEARCH_URL = "https://www.loc.gov/pictures/"
-_LOC_ITEM_ID_RE = re.compile(r"/item/([^/]+)/?$")
-_NO_RESTRICTION_PHRASES = (
-    "no known restrictions",
-    "no known copyright restrictions",
-    "public domain",
-)
+LOC_SEARCH_URL = "https://www.loc.gov/pictures/search/"
 
 
-def _extract_item_id(item_url: str) -> str:
-    match = _LOC_ITEM_ID_RE.search(item_url)
-    return match.group(1) if match else item_url
-
-
-def _is_public_domain(rights_advisory: str) -> bool:
-    lower = (rights_advisory or "").lower()
-    return any(phrase in lower for phrase in _NO_RESTRICTION_PHRASES)
-
-
-def _extract_loc_iiif_url(data: Dict[str, Any]) -> Optional[str]:
-    """Return the best IIIF or high-res image URL from the resources list."""
-    resources = data.get("resources") or []
-    best_url = None
-    best_width = 0
-
-    for resource in resources:
-        for group in resource.get("files") or []:
-            for f in group:
-                url = f.get("url", "")
-                width = f.get("width", 0) or 0
-                if "image-services/iiif" in url and width >= best_width:
-                    best_url = url
-                    best_width = width
-
-    if best_url:
-        return best_url
-
-    # Fallback: largest JPEG
-    for resource in resources:
-        for group in resource.get("files") or []:
-            for f in group:
-                url = f.get("url", "")
-                width = f.get("width", 0) or 0
-                if url.endswith(".jpg") and width >= best_width:
-                    best_url = url
-                    best_width = width
-
-    return best_url
+def _best_resource_url(resources: List[Dict[str, Any]]) -> Optional[str]:
+    """Highest-res CDN URL available on the first resource entry."""
+    if not resources:
+        return None
+    resource = resources[0]
+    for key in ("larger", "large", "medium", "small"):
+        url = resource.get(key)
+        if url:
+            return url
+    return None
 
 
 class LOCArtworkFactory(ArtworkMetadataFactory):
@@ -77,44 +59,43 @@ class LOCArtworkFactory(ArtworkMetadataFactory):
     def __init__(self):
         super().__init__("loc")
 
-    def create_metadata(self, data: Dict[str, Any]) -> Optional[ArtworkMetadata]:
-        item_url = data.get("id", "")
-        item_id = _extract_item_id(item_url) if item_url else ""
+    def create_metadata(
+        self, data: Dict[str, Any], listing: Optional[Dict[str, Any]] = None
+    ) -> Optional[ArtworkMetadata]:
+        """`data` is an item detail page (/pictures/item/{id}/?fo=json body);
+        `listing` is that item's row from the /pictures/search/ listing,
+        used as a fallback for fields the detail page sometimes omits."""
+        listing = listing or {}
+        item = data.get("item") or {}
+
+        item_id = str(item.get("control_number") or item.get("id") or listing.get("pk") or "")
         if not item_id:
             return None
 
-        rights_raw = data.get("rights_advisory")
-        if isinstance(rights_raw, list):
-            rights_advisory = " ".join(rights_raw)
-        else:
-            rights_advisory = rights_raw or ""
-
-        if not _is_public_domain(rights_advisory):
+        if not data.get("unrestricted"):
             return None
 
-        image_url = _extract_loc_iiif_url(data)
+        image_url = _best_resource_url(data.get("resources") or [])
+        if not image_url:
+            image_url = (listing.get("image") or {}).get("full")
         if not image_url:
             return None
 
         try:
-            contributor = data.get("contributor") or []
-            if contributor:
-                artist = contributor[0]
-                if isinstance(artist, dict):
-                    artist = artist.get("title", "Unknown Artist")
-            else:
-                artist = "Unknown Artist"
+            title = item.get("title") or listing.get("title") or "Untitled"
+            if isinstance(title, list):
+                title = title[0] if title else "Untitled"
 
-            title_raw = data.get("title", "Untitled")
-            title = title_raw[0] if isinstance(title_raw, list) else (title_raw or "Untitled")
+            artist = listing.get("creator")
+            if not artist:
+                creators = item.get("creators") or []
+                artist = creators[0] if creators else "Unknown Artist"
 
-            date_raw = data.get("date", "")
-            date_display = date_raw[0] if isinstance(date_raw, list) else (date_raw or None)
+            date_display = item.get("date") or listing.get("created_published_date") or None
 
-            desc_raw = data.get("description") or []
-            description = "; ".join(desc_raw) if desc_raw else None
+            description = item.get("summary") or None
 
-            subjects = data.get("subject") or []
+            subjects = item.get("subjects") or []
             keywords = [s if isinstance(s, str) else s.get("title", "") for s in subjects]
             keywords = [k for k in keywords if k]
 
@@ -193,38 +174,38 @@ class LOCClient(MuseumAPIClient):
     def _get_auth_header(self) -> str:
         return ""
 
+    def _list_params(self, page: int) -> Dict[str, Any]:
+        params: Dict[str, Any] = {
+            "fo": "json",
+            "c": 100,
+            "sp": page,
+            "fa": "displayed:anywhere",  # only items with a viewable digitized image
+        }
+        if self.format_filter:
+            params["q"] = self.format_filter
+        return params
+
     def get_collection_info(self) -> Dict[str, Any]:
-        params: Dict[str, Any] = {"fo": "json", "c": 1, "sp": 1}
-        if self.format_filter is not None:
-            params["fa"] = f"original-format:{self.format_filter}"
-        resp = self.session.get(LOC_SEARCH_URL, params=params)
+        resp = self.session.get(LOC_SEARCH_URL, params=self._list_params(1))
         resp.raise_for_status()
-        pagination = resp.json().get("pagination") or {}
-        return {"total_objects": pagination.get("total", 0)}
+        hits = (resp.json().get("search") or {}).get("hits", 0)
+        return {"total_objects": hits}
+
+    def _fetch_item_detail(self, item_url: str) -> Optional[Dict[str, Any]]:
+        resp = self.session.get(item_url, params={"fo": "json"}, timeout=30)
+        resp.raise_for_status()
+        return resp.json()
 
     def _iter_collection_impl(self, **params) -> Iterator[ArtworkMetadata]:
-        page_size = 100
         start_page = 1
         if self.progress_tracker and isinstance(self.progress_tracker, LOCProgressTracker):
             start_page = self.progress_tracker.state.last_page
 
-        self.logger.info(f"LOC: starting from page {start_page}" + (f" [format={self.format_filter}]" if self.format_filter is not None else ""))
+        self.logger.info(f"LOC: starting from page {start_page}" + (f" [q={self.format_filter}]" if self.format_filter else ""))
         page = start_page
 
         while True:
-            request_params: Dict[str, Any] = {
-                "fo": "json",
-                "c": page_size,
-                "sp": page,
-                "at": "results,pagination",
-            }
-            if self.format_filter is not None:
-                request_params["fa"] = f"original-format:{self.format_filter}"
-            resp = self.session.get(
-                LOC_SEARCH_URL,
-                params=request_params,
-                timeout=30,
-            )
+            resp = self.session.get(LOC_SEARCH_URL, params=self._list_params(page), timeout=30)
             resp.raise_for_status()
             body = resp.json()
             results = body.get("results") or []
@@ -232,22 +213,30 @@ class LOCClient(MuseumAPIClient):
             if not results:
                 break
 
-            pagination = body.get("pagination") or {}
             if page == start_page and self.progress_tracker:
                 if isinstance(self.progress_tracker, LOCProgressTracker):
-                    self.progress_tracker.state.total_objects = pagination.get("total", 0)
-                    self.logger.info(f"LOC: total={self.progress_tracker.state.total_objects}")
+                    hits = (body.get("search") or {}).get("hits", 0)
+                    self.progress_tracker.state.total_objects = hits
+                    self.logger.info(f"LOC: total={hits}")
 
             for item in results:
-                item_id = _extract_item_id(item.get("id", ""))
+                item_id = str(item.get("pk") or "")
+                if not item_id:
+                    continue
                 if self.progress_tracker and self.progress_tracker.is_processed(item_id):
                     continue
-                metadata = self.artwork_factory.create_metadata(item)
+
+                item_url = (item.get("links") or {}).get("item")
+                if not item_url:
+                    continue
+                detail = self._fetch_item_detail(item_url)
+                time.sleep(self.museum_info.rate_limit)
+                if not detail:
+                    continue
+
+                metadata = self.artwork_factory.create_metadata(detail, listing=item)
                 if metadata:
                     yield metadata
-
-            if not pagination.get("next"):
-                break
 
             page += 1
             if self.progress_tracker and isinstance(self.progress_tracker, LOCProgressTracker):
@@ -255,15 +244,13 @@ class LOCClient(MuseumAPIClient):
                 if page % 10 == 0:
                     self.progress_tracker.force_save()
 
-            self.logger.progress(f"LOC: page {page}, total={pagination.get('total', '?')}")
-            time.sleep(self.museum_info.rate_limit)
+            self.logger.progress(f"LOC: page {page}")
 
     def _get_artwork_details_impl(self, artwork_id: str) -> Optional[ArtworkMetadata]:
-        url = f"https://www.loc.gov/item/{artwork_id}/"
-        resp = self.session.get(url, params={"fo": "json"})
-        resp.raise_for_status()
-        item = resp.json().get("item") or {}
-        return self.artwork_factory.create_metadata(item)
+        detail = self._fetch_item_detail(f"https://www.loc.gov/pictures/item/{artwork_id}/")
+        if not detail:
+            return None
+        return self.artwork_factory.create_metadata(detail)
 
 
 class LOCImageProcessor(MuseumImageProcessor):
