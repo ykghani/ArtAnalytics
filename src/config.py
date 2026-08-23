@@ -258,6 +258,20 @@ class Settings(BaseSettings):
         default=150000, env="KUNSTMUSEUMBASEL_MAX_SWEEP_ID"
     )
 
+    walters_user_agent: str = Field(default="Walters-ArtDownloadBot/1.0", env="WALTERS_USER_AGENT")
+    # No documented rate limit (see docs/walters.md §9) — self-throttled
+    # conservatively at ~1 req/sec, same default as other museums with no
+    # published limit.
+    walters_rate_limit: float = Field(default=1.0, env="WALTERS_RATE_LIMIT")
+
+    whitney_api_base_url: str = Field(
+        default="https://whitney.org/api/artworks",
+        env="WHITNEY_API_BASE_URL",
+    )
+    whitney_user_agent: str = Field(default="Whitney-ArtDownloadBot/1.0", env="WHITNEY_USER_AGENT")
+    # No documented rate limit — self-throttled conservatively (see docs/whitney.md §9).
+    whitney_rate_limit: float = Field(default=1.0, env="WHITNEY_RATE_LIMIT")
+
     museum_queries: MuseumQuerySettings = Field(
         default_factory=MuseumQuerySettings,
         description="Museum-specific query parameters",
@@ -421,6 +435,33 @@ class Settings(BaseSettings):
                 name="Kunstmuseum Basel",
                 # api_key intentionally omitted — no authentication required
             ),
+            "walters": MuseumConfig(
+                api_base_url=(
+                    "https://raw.githubusercontent.com/WaltersArtMuseum/"
+                    "api-thewalters-org/main"
+                ),
+                user_agent=self.walters_user_agent,
+                rate_limit=self.walters_rate_limit,
+                contact_email=self.default_contact_email,
+                code="walters",
+                # Not in artserve_shared.museums (sibling package unresolved in this
+                # checkout) — passed directly since MuseumConfig allows extra kwargs.
+                name="The Walters Art Museum",
+                use_data_dump=True,
+                data_dump_path=self.data_dir / "walters" / "csvs",
+                # api_key intentionally omitted — no authentication required (§7)
+            ),
+            "whitney": MuseumConfig(
+                api_base_url=self.whitney_api_base_url,
+                user_agent=self.whitney_user_agent,
+                rate_limit=self.whitney_rate_limit,
+                contact_email=self.default_contact_email,
+                code="whitney",
+                # Not in artserve_shared.museums (sibling package unresolved in this
+                # checkout) — passed directly since MuseumConfig allows extra kwargs.
+                name="Whitney Museum of American Art",
+                # api_key intentionally omitted — no authentication required
+            ),
         }
 
     # File System Configuration
@@ -477,6 +518,8 @@ class Settings(BaseSettings):
             "harvard": self.data_dir / "harvard",
             "getty": self.data_dir / "getty",
             "kunstmuseumbasel": self.data_dir / "kunstmuseumbasel",
+            "walters": self.data_dir / "walters",
+            "whitney": self.data_dir / "whitney",
         }
 
         for museum, base_dir in self.museum_dirs.items():

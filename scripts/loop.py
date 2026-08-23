@@ -803,6 +803,10 @@ def _allowed_files_changed(slug: str, cwd: Path = PROJECT_ROOT, allowed_prefixes
             "src/museums/schemas.py",
             "src/config.py",
             "main.py",
+            # The BUILD prompt explicitly tells the agent to mock any dimension
+            # fetch "in that museum's tests" — this must stay in sync with that
+            # instruction, or every BUILD that follows it self-escalates.
+            f"tests/museums/test_{slug}.py",
         )
     forbidden = [f for f in changed if not any(f.startswith(p) for p in allowed_prefixes)]
     return (len(forbidden) == 0, changed, forbidden)

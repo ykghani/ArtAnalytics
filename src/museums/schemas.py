@@ -1,3 +1,4 @@
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Optional, Dict, List, Any, TYPE_CHECKING
@@ -1032,5 +1033,265 @@ class KunstmuseumBaselArtworkFactory(ArtworkMetadataFactory):
         except Exception as e:
             self.logger.error(
                 f"Error creating metadata for Kunstmuseum Basel item {artwork_id}: {e}"
+            )
+            return None
+
+
+# ---------------------------------------------------------------------------
+# The Walters Art Museum — static CSV data dump
+#
+# The client (src/museums/walters.py) downloads and joins three CSVs from
+# https://github.com/WaltersArtMuseum/api-thewalters-org (docs/walters.md
+# §2): `art.csv` (one row per object), `media.csv` (one row per image,
+# joined on ObjectID), and `creators.csv` (artist records, joined via
+# art.csv's pipe-delimited `Creators` column).
+# ---------------------------------------------------------------------------
+
+
+def _walters_pick_primary_media(media_rows: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Pick the best media.csv row for an object: `IsPrimary == "1"` first,
+    then lowest `Rank`, matching the columns confirmed live in docs/walters.md
+    §6 (`ObjectID, MediaXrefID, ImageURL, Filename, MediaType, MediaView,
+    Rank, IsPrimary`)."""
+    if not media_rows:
+        return None
+
+    def sort_key(row: Dict[str, Any]) -> tuple:
+        is_primary = (row.get("IsPrimary") or "").strip()
+        primary_flag = 0 if is_primary == "1" else 1
+        try:
+            rank = int((row.get("Rank") or "").strip())
+        except ValueError:
+            rank = 999999
+        return (primary_flag, rank)
+
+    return sorted(media_rows, key=sort_key)[0]
+
+
+def _walters_creator_names(
+    creators_field: Optional[str], creators_by_id: Optional[Dict[str, Dict[str, Any]]]
+) -> tuple[str, Optional[str]]:
+    """Resolve art.csv's pipe-delimited `Creators` ID list against
+    creators.csv (`id, sort_name, name, CreatorURL, gender, biography, date,
+    CreatorArt` — confirmed live). Returns (semicolon-joined display names,
+    first creator's biography/date text, e.g. "(Persian, ca. 1565-1635)")."""
+    if not creators_field or not creators_by_id:
+        return "Unknown Artist", None
+
+    names: List[str] = []
+    bio: Optional[str] = None
+    for creator_id in (c.strip() for c in creators_field.split("|")):
+        if not creator_id:
+            continue
+        creator = creators_by_id.get(creator_id)
+        if not creator:
+            continue
+        name = (creator.get("name") or "").strip()
+        if not name:
+            continue
+        names.append(name)
+        if bio is None:
+            bio = (creator.get("biography") or "").strip() or (creator.get("date") or "").strip() or None
+
+    if not names:
+        return "Unknown Artist", None
+    return "; ".join(names), bio
+
+
+class WALTERSArtworkFactory(ArtworkMetadataFactory):
+    """Factory for creating The Walters Art Museum artwork metadata.
+
+    Built from one `art.csv` row plus its joined `media.csv` rows (for the
+    image URL, §6) and a `creators.csv` id->row lookup (for artist
+    names/bio) — see the client's module docstring and docs/walters.md §4.
+
+    `is_public_domain` is set True unconditionally: there is no per-record
+    rights field anywhere in the dump (docs/walters.md §5) — the museum's
+    CC0 claim is only a blanket, prose publisher-level policy statement with
+    explicit-but-unflagged exceptions for loaned works and works not yet
+    public domain by age. This is a server-side-trust-only signal, weaker
+    even than LACMA's case (LACMA.md §5): there isn't a boolean to request,
+    only a policy claim to trust wholesale.
+    """
+
+    def __init__(self):
+        super().__init__("walters")
+
+    def create_metadata(
+        self,
+        art_row: Dict[str, Any],
+        media_rows: Optional[List[Dict[str, Any]]] = None,
+        creators_by_id: Optional[Dict[str, Dict[str, Any]]] = None,
+    ) -> Optional[ArtworkMetadata]:
+        if not art_row:
+            return None
+
+        object_id = (art_row.get("ObjectID") or "").strip()
+        if not object_id:
+            return None
+
+        try:
+            primary_media = _walters_pick_primary_media(media_rows or [])
+            primary_image_url = ((primary_media or {}).get("ImageURL") or "").strip()
+            if not primary_image_url:
+                # No resolvable image — not useful for a downloader.
+                return None
+            image_urls = {"raw": primary_image_url}
+
+            artist, artist_display = _walters_creator_names(
+                art_row.get("Creators"), creators_by_id
+            )
+
+            culture_raw = (art_row.get("Culture") or "").strip()
+            culture = [culture_raw] if culture_raw else []
+
+            inscriptions_raw = (art_row.get("Inscriptions") or "").strip()
+
+            # No width/height column in either CSV (§10) — read them off the
+            # same `/images/raw/` rendition used as primary_image_url, the
+            # display-appropriate size the research doc recommends (§6).
+            image_pixel_width: Optional[int] = None
+            image_pixel_height: Optional[int] = None
+            dims = fetch_remote_image_dimensions(primary_image_url)
+            if dims:
+                image_pixel_width, image_pixel_height = dims
+
+            return ArtworkMetadata(
+                id=object_id,
+                accession_number=(art_row.get("ObjectNumber") or "").strip(),
+                title=(art_row.get("Title") or "").strip() or "Untitled",
+                artist=artist,
+                artist_display=artist_display,
+                date_display=(art_row.get("DateText") or "").strip() or None,
+                date_start=(art_row.get("DateBeginYear") or "").strip() or None,
+                date_end=(art_row.get("DateEndYear") or "").strip() or None,
+                medium=(art_row.get("Medium") or "").strip() or None,
+                dimensions=(art_row.get("Dimensions") or "").strip() or None,
+                artwork_type=(art_row.get("ObjectName") or "").strip() or None,
+                culture=culture,
+                style=(art_row.get("Style") or "").strip() or None,
+                is_public_domain=True,
+                credit_line=(art_row.get("CreditLine") or "").strip() or None,
+                description=(art_row.get("Description") or "").strip() or None,
+                provenance=(art_row.get("Provenance") or "").strip() or None,
+                inscriptions=[inscriptions_raw] if inscriptions_raw else [],
+                primary_image_url=primary_image_url,
+                image_urls=image_urls,
+                image_pixel_width=image_pixel_width,
+                image_pixel_height=image_pixel_height,
+            )
+        except Exception as e:
+            self.logger.error(
+                f"Error creating metadata for Walters object {object_id}: {e}"
+            )
+            return None
+
+
+# ---------------------------------------------------------------------------
+# Whitney Museum of American Art — GET /api/artworks JSON entries
+#
+# The client (src/museums/whitney.py) fetches paginated
+# `{"data": [...], "meta": {"total": N}}` responses and hands this factory
+# one `data[]` entry (docs/whitney.md §4).
+# ---------------------------------------------------------------------------
+
+_WHITNEY_COPYRIGHT_RE = re.compile(r"©|&copy;", re.IGNORECASE)
+
+
+def _whitney_small_image_url(base_url: str) -> Optional[str]:
+    """Best-effort `small_` rendition URL derived from the base rendition
+    (docs/whitney.md §6) — insert the `small_` prefix onto the filename
+    segment only, e.g. `.../artwork/2462/74_112_cropped.jpg` ->
+    `.../artwork/2462/small_74_112_cropped.jpg`."""
+    if not base_url:
+        return None
+    idx = base_url.rfind("/")
+    if idx == -1:
+        return None
+    return base_url[: idx + 1] + "small_" + base_url[idx + 1 :]
+
+
+class WHITNEYArtworkFactory(ArtworkMetadataFactory):
+    """Factory for creating Whitney Museum of American Art artwork metadata.
+
+    Built from a single `data[]` entry of `GET /api/artworks`
+    (`{"id", "attributes": {...}}`, docs/whitney.md §4).
+
+    Rights (docs/whitney.md §5): Whitney has **no per-record rights field
+    and no query-side rights filter at all** — unlike LACMA's trusted
+    `publicDomain` request parameter (see `LACMAArtworkFactory` above),
+    there is nothing server-side to lean on here. The only available signal
+    is the unstructured `description` HTML field, which carries an inline
+    `©` credit when a work is still under copyright. Absence of `©` is used
+    below as a best-effort proxy for "no rights holder printed in this
+    caption" — it is **not** a verified public-domain/CC0 declaration by
+    the museum (a blank caption does not prove the work is out of
+    copyright), and the Whitney's own API terms license this data for
+    noncommercial/fair-use only regardless of any individual record's
+    copyright status. Downstream consumers must not treat
+    `is_public_domain=True` here as equivalent to a verified rights flag.
+    """
+
+    def __init__(self):
+        super().__init__("whitney")
+
+    def create_metadata(self, entry: Dict[str, Any]) -> Optional[ArtworkMetadata]:
+        if not entry:
+            return None
+
+        attributes = entry.get("attributes") or {}
+        artwork_id = entry.get("id") or attributes.get("tms_id") or attributes.get("id")
+        if artwork_id is None:
+            return None
+
+        try:
+            images = attributes.get("images") or []
+            primary_image_url = images[0].get("url") if images else None
+            if not primary_image_url:
+                # No usable image — not useful for a downloader.
+                return None
+
+            image_urls = {"base": primary_image_url}
+            small_url = _whitney_small_image_url(primary_image_url)
+            if small_url:
+                image_urls["small"] = small_url
+
+            description = attributes.get("description")
+            is_public_domain = not bool(
+                description and _WHITNEY_COPYRIGHT_RE.search(description)
+            )
+
+            # No pixel dimensions anywhere in the API response (§10) — the
+            # base rendition is already the largest/only non-thumbnail asset
+            # Whitney serves (~570KB), so a partial header read of it is the
+            # cheapest correct source of truth.
+            image_pixel_width: Optional[int] = None
+            image_pixel_height: Optional[int] = None
+            dims = fetch_remote_image_dimensions(primary_image_url)
+            if dims:
+                image_pixel_width, image_pixel_height = dims
+
+            return ArtworkMetadata(
+                id=str(artwork_id),
+                accession_number=attributes.get("accession_number", ""),
+                title=attributes.get("title") or "Untitled",
+                artist=attributes.get("display_artist_text") or "Unknown",
+                date_display=attributes.get("display_date"),
+                medium=attributes.get("medium"),
+                dimensions=attributes.get("dimensions"),
+                department=attributes.get("department"),
+                artwork_type=attributes.get("classification"),
+                is_public_domain=is_public_domain,
+                credit_line=attributes.get("credit_line"),
+                is_on_view=attributes.get("on_view"),
+                description=description,
+                primary_image_url=primary_image_url,
+                image_urls=image_urls,
+                image_pixel_width=image_pixel_width,
+                image_pixel_height=image_pixel_height,
+            )
+        except Exception as e:
+            self.logger.error(
+                f"Error creating metadata for Whitney artwork {artwork_id}: {e}"
             )
             return None

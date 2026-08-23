@@ -26,6 +26,8 @@ from src.museums.kunstmuseumbasel import (
     KunstmuseumBaselImageProcessor,
     KunstmuseumBaselProgressTracker,
 )
+from src.museums.walters import WALTERSClient, WALTERSImageProcessor, WALTERSProgressTracker
+from src.museums.whitney import WHITNEYClient, WHITNEYImageProcessor, WHITNEYProgressTracker
 from src.museums.schemas import MuseumInfo, ArtworkMetadata
 from src.utils import setup_logging
 
@@ -89,6 +91,8 @@ def create_museum_info(museum_id: str, config: Dict[str, Any]) -> MuseumInfo:
         "harvard": "Harvard Art Museums",
         "getty": "J. Paul Getty Museum",
         "kunstmuseumbasel": "Kunstmuseum Basel",
+        "walters": "The Walters Art Museum",
+        "whitney": "Whitney Museum of American Art",
     }
 
     return MuseumInfo(
@@ -129,6 +133,8 @@ def get_museum_config(museum_id: str) -> Dict[str, Any]:
         "harvard": settings.museum_queries.get_harvard_params(),
         "getty": {},
         "kunstmuseumbasel": {},
+        "walters": {},
+        "whitney": {},
     }.get(museum_id, {})
 
     # Handle data dump configuration
@@ -262,6 +268,19 @@ def get_museum_config(museum_id: str) -> Dict[str, Any]:
             "processor_class": KunstmuseumBaselImageProcessor,
             "tracker_class": KunstmuseumBaselProgressTracker,
         },
+        "walters": {
+            **base_config,
+            "client_class": WALTERSClient,
+            "processor_class": WALTERSImageProcessor,
+            "tracker_class": WALTERSProgressTracker,
+            "data_dump_path": data_dump_path,
+        },
+        "whitney": {
+            **base_config,
+            "client_class": WHITNEYClient,
+            "processor_class": WHITNEYImageProcessor,
+            "tracker_class": WHITNEYProgressTracker,
+        },
     }
 
     if museum_id not in configs:
@@ -358,14 +377,14 @@ def main():
     parser.add_argument(
         "museums",
         nargs="*",
-        choices=["aic", "met", "cma", "mia", "smk", "nga", "wellcome", "loc", "rijks", "tepapa", "belvedere", "lacma", "harvard", "getty", "kunstmuseumbasel"],
+        choices=["aic", "met", "cma", "mia", "smk", "nga", "wellcome", "loc", "rijks", "tepapa", "belvedere", "lacma", "harvard", "getty", "kunstmuseumbasel", "walters", "whitney"],
         help="Museum IDs to download. If not provided, downloads from all museums",
     )
     parser.add_argument(
         "--museum",
         "-m",
         dest="museum_flag",
-        choices=["aic", "met", "cma", "mia", "smk", "nga", "wellcome", "loc", "rijks", "tepapa", "belvedere", "lacma", "harvard", "getty", "kunstmuseumbasel"],
+        choices=["aic", "met", "cma", "mia", "smk", "nga", "wellcome", "loc", "rijks", "tepapa", "belvedere", "lacma", "harvard", "getty", "kunstmuseumbasel", "walters", "whitney"],
         help="Single museum to download (alternative to positional argument)",
     )
     parser.add_argument(
