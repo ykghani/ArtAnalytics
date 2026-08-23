@@ -206,7 +206,10 @@ class Settings(BaseSettings):
     wellcome_rate_limit: float = Field(default=1.0, env="WELLCOME_RATE_LIMIT")
 
     loc_user_agent: str = Field(default="LOC-ArtDownloadBot/1.0", env="LOC_USER_AGENT")
-    loc_rate_limit: float = Field(default=0.5, env="LOC_RATE_LIMIT")
+    # LOC's robots.txt declares "Crawl-Delay: 5"; going faster than that gets
+    # the client Cloudflare-challenged (429 on every request) rather than
+    # rate-limited gracefully.
+    loc_rate_limit: float = Field(default=5.0, env="LOC_RATE_LIMIT")
 
     rijks_api_key: Optional[str] = Field(default=None, env="RIJKS_API_KEY")
     rijks_user_agent: str = Field(default="Rijks-ArtDownloadBot/1.0", env="RIJKS_USER_AGENT")

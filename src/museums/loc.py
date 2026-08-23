@@ -42,15 +42,29 @@ LOC_SEARCH_URL = "https://www.loc.gov/pictures/search/"
 
 
 def _best_resource_url(resources: List[Dict[str, Any]]) -> Optional[str]:
-    """Highest-res CDN URL available on the first resource entry."""
+    """Highest-res CDN URL available on the first resource entry.
+
+    "larger" is frequently a raw master scan (.tif) rather than a browser-
+    decodable derivative — multi-hundred-MB uncompressed TIFFs that are both
+    wasteful to fetch and pointless to keep, since process_image immediately
+    re-encodes everything to JPEG anyway. Prefer the JPEG-ish derivatives and
+    only fall back to a .tif URL (still openable by PIL) if nothing else is
+    available.
+    """
     if not resources:
         return None
     resource = resources[0]
+    fallback = None
     for key in ("larger", "large", "medium", "small"):
         url = resource.get(key)
-        if url:
-            return url
-    return None
+        if not url:
+            continue
+        if url.lower().endswith((".tif", ".tiff")):
+            if fallback is None:
+                fallback = url
+            continue
+        return url
+    return fallback
 
 
 class LOCArtworkFactory(ArtworkMetadataFactory):

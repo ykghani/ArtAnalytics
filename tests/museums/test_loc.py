@@ -51,6 +51,18 @@ def test_factory_creates_metadata():
     assert metadata.artist == "Thomas Moran"
     assert metadata.date_display == "1876"
     assert metadata.is_public_domain is True
+    # "larger" is a raw .tif master; the JPEG-ish "large" derivative is preferred.
+    assert metadata.primary_image_url == SAMPLE_DETAIL["resources"][0]["large"]
+
+
+def test_factory_falls_back_to_tif_when_no_other_derivative_available():
+    factory = LOCArtworkFactory()
+    tif_only = {
+        **SAMPLE_DETAIL,
+        "resources": [{"larger": SAMPLE_DETAIL["resources"][0]["larger"]}],
+    }
+    metadata = factory.create_metadata(tif_only, listing=SAMPLE_LISTING)
+    assert metadata is not None
     assert metadata.primary_image_url == SAMPLE_DETAIL["resources"][0]["larger"]
 
 
