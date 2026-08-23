@@ -1222,14 +1222,16 @@ class WHITNEYArtworkFactory(ArtworkMetadataFactory):
     `publicDomain` request parameter (see `LACMAArtworkFactory` above),
     there is nothing server-side to lean on here. The only available signal
     is the unstructured `description` HTML field, which carries an inline
-    `©` credit when a work is still under copyright. Absence of `©` is used
-    below as a best-effort proxy for "no rights holder printed in this
-    caption" — it is **not** a verified public-domain/CC0 declaration by
-    the museum (a blank caption does not prove the work is out of
-    copyright), and the Whitney's own API terms license this data for
-    noncommercial/fair-use only regardless of any individual record's
-    copyright status. Downstream consumers must not treat
-    `is_public_domain=True` here as equivalent to a verified rights flag.
+    `©` credit when a work is still under copyright. A printed `©` causes
+    the record to be skipped entirely (`create_metadata` returns `None`);
+    absence of `©` is used as a best-effort proxy for "no rights holder
+    printed in this caption" and yielded as `is_public_domain=True` — it is
+    **not** a verified public-domain/CC0 declaration by the museum (a blank
+    caption does not prove the work is out of copyright), and the Whitney's
+    own API terms license this data for noncommercial/fair-use only
+    regardless of any individual record's copyright status. Downstream
+    consumers must not treat `is_public_domain=True` here as equivalent to
+    a verified rights flag.
     """
 
     def __init__(self):
@@ -1260,6 +1262,10 @@ class WHITNEYArtworkFactory(ArtworkMetadataFactory):
             is_public_domain = not bool(
                 description and _WHITNEY_COPYRIGHT_RE.search(description)
             )
+            if not is_public_domain:
+                # A printed © credit names a live rights holder — skip
+                # rather than yield a non-PD record (see class docstring).
+                return None
 
             # No pixel dimensions anywhere in the API response (§10) — the
             # base rendition is already the largest/only non-thumbnail asset

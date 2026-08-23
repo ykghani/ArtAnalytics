@@ -54,7 +54,7 @@ SAMPLE_ENTRY = {
         "classification": "Paintings",
         "department": "collection",
         "credit_line": "Gift of Andy Warhol",
-        "description": "This work... © Jim Dine/Artists Rights Society (ARS), New York",
+        "description": "A plain caption with no rights holder mentioned.",
         "on_view": False,
         "images": [
             {"id": 1, "url": "https://whitneymedia.org/assets/artwork/2462/74_112_cropped.jpg"}
@@ -91,8 +91,22 @@ def test_factory_creates_metadata():
     )
     assert metadata.image_pixel_width == 1600
     assert metadata.image_pixel_height == 1058
-    # Description contains a printed "©" credit -> not treated as public domain.
-    assert metadata.is_public_domain is False
+    # No printed "©" credit -> treated as public domain (best-effort proxy).
+    assert metadata.is_public_domain is True
+
+
+def test_factory_skips_copyrighted_items():
+    """A printed "©" credit names a live rights holder -> skip the record
+    entirely, rather than yield it flagged is_public_domain=False (matches
+    the public-domain-only convention used by the other museum clients)."""
+    entry = {
+        **SAMPLE_ENTRY,
+        "attributes": {
+            **SAMPLE_ENTRY["attributes"],
+            "description": "This work... © Jim Dine/Artists Rights Society (ARS), New York",
+        },
+    }
+    assert WHITNEYArtworkFactory().create_metadata(entry) is None
 
 
 def test_factory_treats_missing_copyright_as_public_domain_proxy():
