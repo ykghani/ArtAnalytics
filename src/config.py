@@ -231,6 +231,12 @@ class Settings(BaseSettings):
     # No documented rate limit — self-throttled conservatively (see docs/lacma.md §9).
     lacma_rate_limit: float = Field(default=1.0, env="LACMA_RATE_LIMIT")
 
+    philamuseum_user_agent: str = Field(
+        default="PhilaMuseum-ArtDownloadBot/1.0", env="PHILAMUSEUM_USER_AGENT"
+    )
+    # No documented rate limit — self-throttled to a few req/s (docs/philamuseum.md §9).
+    philamuseum_rate_limit: float = Field(default=0.3, env="PHILAMUSEUM_RATE_LIMIT")
+
     harvard_api_base_url: str = Field(
         default="https://api.harvardartmuseums.org",
         env="HARVARD_API_BASE_URL",
@@ -406,6 +412,15 @@ class Settings(BaseSettings):
                 name="Los Angeles County Museum of Art (LACMA)",
                 # api_key intentionally omitted — no authentication required
             ),
+            "philamuseum": MuseumConfig(
+                api_base_url="https://www.philamuseum.org",
+                user_agent=self.philamuseum_user_agent,
+                rate_limit=self.philamuseum_rate_limit,
+                contact_email=self.default_contact_email,
+                code="philamuseum",
+                name="Philadelphia Museum of Art",
+                # api_key intentionally omitted — no authentication required
+            ),
             "harvard": MuseumConfig(
                 api_base_url=self.harvard_api_base_url,
                 user_agent=self.harvard_user_agent,
@@ -526,6 +541,7 @@ class Settings(BaseSettings):
             "tepapa": self.data_dir / "tepapa",
             "belvedere": self.data_dir / "belvedere",
             "lacma": self.data_dir / "lacma",
+            "philamuseum": self.data_dir / "philamuseum",
             "harvard": self.data_dir / "harvard",
             "getty": self.data_dir / "getty",
             "kunstmuseumbasel": self.data_dir / "kunstmuseumbasel",

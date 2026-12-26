@@ -1310,3 +1310,129 @@ class WHITNEYArtworkFactory(ArtworkMetadataFactory):
                 f"Error creating metadata for Whitney artwork {artwork_id}: {e}"
             )
             return None
+
+
+def _philamuseum_extract_years(display_date: Optional[str]) -> tuple[Optional[int], Optional[int]]:
+    """Birth/death years from a PMA constituent `DisplayDate` like "German, 1812 - 1889"."""
+    if not display_date:
+        return None, None
+    years = re.findall(r"\b(\d{4})\b", display_date)
+    if len(years) >= 2:
+        return int(years[0]), int(years[1])
+    if len(years) == 1 and re.search(r"\bborn\b|\bb\.", display_date, re.I):
+        return int(years[0]), None
+    return None, None
+
+
+class PHILAMUSEUMArtworkFactory(ArtworkMetadataFactory):
+    """Factory for Philadelphia Museum of Art artwork metadata.
+
+    Built from a dict of fields lifted out of an object page's Next.js RSC
+    payload (`ObjectID`, `Titles`, `Constituents`, `Views`, ... — docs/philamuseum.md
+    §4) plus an optional `iiif_info` ({"width", "height"}) taken from the IIIF
+    `info.json` sidecar (§10).
+
+    Rights (docs/philamuseum.md §5): unlike LACMA's trusted request filter, PMA
+    exposes a per-record `Views.RightsType` on the object page, so
+    `is_public_domain` is derived from that field (`RightsTypeID == 4` /
+    "Public Domain") and records with any other rights type are skipped.
+    This is still only the museum's own PD assertion, not a CC0 grant and not
+    independently verified; PMA disclaims accuracy of its rights information.
+    """
+
+    IMAGE_TEMPLATE = "https://iiif.micr.io/{short_id}/full/!2560,2560/0/default.jpg"
+    PUBLIC_DOMAIN_RIGHTS_TYPE_ID = 4
+
+    def __init__(self):
+        super().__init__("philamuseum")
+
+    @classmethod
+    def is_public_domain_record(cls, entry: Dict[str, Any]) -> bool:
+        views = entry.get("Views") or {}
+        return (
+            views.get("RightsTypeID") == cls.PUBLIC_DOMAIN_RIGHTS_TYPE_ID
+            and views.get("RightsType") == "Public Domain"
+        )
+
+    def create_metadata(self, entry: Dict[str, Any]) -> Optional[ArtworkMetadata]:
+        if not entry:
+            return None
+
+        artwork_id = entry.get("ObjectID")
+        if artwork_id is None:
+            return None
+
+        try:
+            if not self.is_public_domain_record(entry):
+                return None
+
+            views = entry.get("Views") or {}
+            micrio = (views.get("PrimaryView") or {}).get("micrio") or {}
+            short_id = micrio.get("shortId")
+            if not short_id or micrio.get("hasError"):
+                # No usable image — not useful for a downloader.
+                return None
+
+            primary_image_url = self.IMAGE_TEMPLATE.format(short_id=short_id)
+            image_urls = {
+                "thumbnail": f"https://iiif.micr.io/{short_id}/full/512,/0/default.jpg",
+                "display": primary_image_url,
+            }
+
+            # Real native pixel size comes from info.json; the display rendition
+            # is fit within 2560x2560 and never upscaled, so scale to match.
+            image_pixel_width: Optional[int] = None
+            image_pixel_height: Optional[int] = None
+            info = entry.get("iiif_info") or {}
+            native_w, native_h = info.get("width"), info.get("height")
+            if isinstance(native_w, int) and isinstance(native_h, int) and native_w > 0 and native_h > 0:
+                scale = min(1.0, 2560 / max(native_w, native_h))
+                image_pixel_width = max(1, round(native_w * scale))
+                image_pixel_height = max(1, round(native_h * scale))
+
+            titles = entry.get("Titles") or []
+            title = (titles[0].get("Title") if titles else None) or "Untitled"
+
+            constituents = entry.get("Constituents") or []
+            primary = constituents[0] if constituents else {}
+            artist = primary.get("DisplayName") or "Unknown"
+            birth, death = _philamuseum_extract_years(primary.get("DisplayDate"))
+
+            culture = []
+            for geo in entry.get("Geography") or []:
+                place = ", ".join(p for p in (geo.get("City"), geo.get("Country")) if p)
+                if place and place not in culture:
+                    culture.append(place)
+
+            on_view = entry.get("OnView")
+
+            return ArtworkMetadata(
+                id=str(artwork_id),
+                accession_number=entry.get("ObjectNumber") or views.get("AccessionNumber") or "",
+                title=title,
+                artist=artist,
+                artist_display=primary.get("DisplayDate"),
+                artist_nationality=primary.get("Nationality"),
+                artist_birth_year=birth,
+                artist_death_year=death,
+                date_display=entry.get("Dated"),
+                date_start=str(entry["DateBegin"]) if entry.get("DateBegin") is not None else None,
+                date_end=str(entry["DateEnd"]) if entry.get("DateEnd") is not None else None,
+                medium=entry.get("Medium"),
+                dimensions=entry.get("Dimensions"),
+                department=entry.get("Department"),
+                artwork_type=entry.get("Classification"),
+                culture=culture,
+                is_public_domain=True,
+                credit_line=entry.get("CreditLine"),
+                is_on_view=bool(on_view) if on_view is not None else None,
+                primary_image_url=primary_image_url,
+                image_urls=image_urls,
+                image_pixel_width=image_pixel_width,
+                image_pixel_height=image_pixel_height,
+            )
+        except Exception as e:
+            self.logger.error(
+                f"Error creating metadata for Philadelphia Museum of Art artwork {artwork_id}: {e}"
+            )
+            return None
