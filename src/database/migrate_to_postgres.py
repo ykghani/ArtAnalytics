@@ -29,10 +29,19 @@ ALL_MUSEUMS = [
     {"code": "smk", "name": "Statens Museum for Kunst"},
     {"code": "rijks", "name": "Rijksmuseum"},
     {"code": "nga", "name": "National Gallery of Art"},
+    {"code": "tepapa", "name": "Te Papa Tongarewa"},
     {"code": "belvedere", "name": "Belvedere"},
     {"code": "lacma", "name": "Los Angeles County Museum of Art (LACMA)"},
     {"code": "harvard", "name": "Harvard Art Museums"},
     {"code": "getty", "name": "J. Paul Getty Museum"},
+    {"code": "walters", "name": "The Walters Art Museum"},
+    {"code": "whitney", "name": "Whitney Museum of American Art"},
+    {"code": "loc", "name": "Library of Congress"},
+    {"code": "tate", "name": "Tate"},
+    {"code": "smithsonian", "name": "Smithsonian Institution"},
+    {"code": "kunstmuseumbasel", "name": "Kunstmuseum Basel"},
+    {"code": "wellcome", "name": "Wellcome Collection"},
+    {"code": "philamuseum", "name": "Philadelphia Museum of Art"},
 ]
 
 
@@ -82,7 +91,8 @@ def migrate(force_update: bool = False, museum_code: str = None):
         # Use ON CONFLICT DO NOTHING so the insert is safe regardless of sequence state,
         # then reset the sequence to avoid future conflicts.
         print("Seeding museums...")
-        for museum_data in ALL_MUSEUMS:
+        seed_list = [m for m in ALL_MUSEUMS if museum_code in (None, m["code"])]
+        for museum_data in seed_list:
             dst_session.execute(
                 text(
                     "INSERT INTO museums (name, code) VALUES (:name, :code) "

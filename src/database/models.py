@@ -21,7 +21,7 @@ class Museum(Base):
 
     id = Column(Integer, primary_key=True)
     name = Column(String(100), nullable=False)
-    code = Column(String(10), unique=True, nullable=False)
+    code = Column(String(32), unique=True, nullable=False)
     artworks = relationship("Artwork", back_populates="museum")
 
 
@@ -31,12 +31,12 @@ class Artwork(Base):
     id = Column(Integer, primary_key=True)
     museum_id = Column(Integer, ForeignKey("museums.id"), nullable=False)
     original_id = Column(String(50), nullable=False)
-    accession_number = Column(String(50))
+    accession_number = Column(Text)
 
     # Basic Info
     title = Column(String(500))
     artist = Column(String(500))
-    artist_display = Column(String(500))
+    artist_display = Column(Text)
     artist_bio = Column(Text)
     artist_nationality = Column(String(100))
     artist_birth_year = Column(Integer)
