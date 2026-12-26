@@ -605,8 +605,8 @@ def _research(slug: str, ms: Dict, state: Dict) -> bool:
         f"    an object detail page — it's often the whole record as JSON, no auth needed.\n"
         f"  - If the listing page's HTML looks empty (data fetched client-side after load),\n"
         f"    check /_next/static/<buildId>/_buildManifest.js for the real page route map —\n"
-        f"    e.g. it revealed /{{lng}}/collection/item/{{id}} for kunstmuseum-basel when the\n"
-        f"    guessed /object/{{id}} route 404'd. See docs/kunstmuseum-basel.md for a full\n"
+        f"    e.g. it revealed /{{lng}}/collection/item/{{id}} for kunstmuseumbasel when the\n"
+        f"    guessed /object/{{id}} route 404'd. See docs/kunstmuseumbasel.md for a full\n"
         f"    worked example of this pattern (SSR JSON extraction, no listing API found,\n"
         f"    hotlink-protected images requiring a Referer header, per-record rights field).\n"
         f"  - Image URLs are sometimes hotlink-protected (403 with no Referer) — retry with\n"
@@ -803,6 +803,10 @@ def _allowed_files_changed(slug: str, cwd: Path = PROJECT_ROOT, allowed_prefixes
             "src/museums/schemas.py",
             "src/config.py",
             "main.py",
+            # The BUILD prompt explicitly tells the agent to mock any dimension
+            # fetch "in that museum's tests" — this must stay in sync with that
+            # instruction, or every BUILD that follows it self-escalates.
+            f"tests/museums/test_{slug}.py",
         )
     forbidden = [f for f in changed if not any(f.startswith(p) for p in allowed_prefixes)]
     return (len(forbidden) == 0, changed, forbidden)

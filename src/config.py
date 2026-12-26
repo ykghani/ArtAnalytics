@@ -206,7 +206,10 @@ class Settings(BaseSettings):
     wellcome_rate_limit: float = Field(default=1.0, env="WELLCOME_RATE_LIMIT")
 
     loc_user_agent: str = Field(default="LOC-ArtDownloadBot/1.0", env="LOC_USER_AGENT")
-    loc_rate_limit: float = Field(default=0.5, env="LOC_RATE_LIMIT")
+    # LOC's robots.txt declares "Crawl-Delay: 5"; going faster than that gets
+    # the client Cloudflare-challenged (429 on every request) rather than
+    # rate-limited gracefully.
+    loc_rate_limit: float = Field(default=5.0, env="LOC_RATE_LIMIT")
 
     rijks_api_key: Optional[str] = Field(default=None, env="RIJKS_API_KEY")
     rijks_user_agent: str = Field(default="Rijks-ArtDownloadBot/1.0", env="RIJKS_USER_AGENT")
@@ -228,6 +231,12 @@ class Settings(BaseSettings):
     # No documented rate limit — self-throttled conservatively (see docs/lacma.md §9).
     lacma_rate_limit: float = Field(default=1.0, env="LACMA_RATE_LIMIT")
 
+    philamuseum_user_agent: str = Field(
+        default="PhilaMuseum-ArtDownloadBot/1.0", env="PHILAMUSEUM_USER_AGENT"
+    )
+    # No documented rate limit — self-throttled to a few req/s (docs/philamuseum.md §9).
+    philamuseum_rate_limit: float = Field(default=0.3, env="PHILAMUSEUM_RATE_LIMIT")
+
     harvard_api_base_url: str = Field(
         default="https://api.harvardartmuseums.org",
         env="HARVARD_API_BASE_URL",
@@ -248,15 +257,30 @@ class Settings(BaseSettings):
     kunstmuseumbasel_user_agent: str = Field(
         default="KunstmuseumBasel-ArtDownloadBot/1.0", env="KUNSTMUSEUMBASEL_USER_AGENT"
     )
-    # No documented rate limit or robots.txt Crawl-delay — self-throttled
-    # conservatively, similar to CMA's per-item rate (see docs/kunstmuseum-basel.md §9).
-    kunstmuseumbasel_rate_limit: float = Field(default=80.0, env="KUNSTMUSEUMBASEL_RATE_LIMIT")
-    # Upper bound for the sequential numeric-ID sweep (see docs/kunstmuseum-basel.md
+    # No documented rate limit or robots.txt Crawl-delay (docs/kunstmuseumbasel.md
+    # §9). Every swept ID pays this delay, 404 gaps included, so a large value
+    # makes the sweep take months and trips the loop's stall detector.
+    kunstmuseumbasel_rate_limit: float = Field(default=1.5, env="KUNSTMUSEUMBASEL_RATE_LIMIT")
+    # Upper bound for the sequential numeric-ID sweep (see docs/kunstmuseumbasel.md
     # §3) — not a real collection total, just a fixed, raiseable cap on how far a
     # discovery run walks. Comfortably above the highest observed real ID (85838).
     kunstmuseumbasel_max_sweep_id: int = Field(
-        default=150000, env="KUNSTMUSEUMBASEL_MAX_SWEEP_ID"
+        default=95000, env="KUNSTMUSEUMBASEL_MAX_SWEEP_ID"
     )
+
+    walters_user_agent: str = Field(default="Walters-ArtDownloadBot/1.0", env="WALTERS_USER_AGENT")
+    # No documented rate limit (see docs/walters.md §9) — self-throttled
+    # conservatively at ~1 req/sec, same default as other museums with no
+    # published limit.
+    walters_rate_limit: float = Field(default=1.0, env="WALTERS_RATE_LIMIT")
+
+    whitney_api_base_url: str = Field(
+        default="https://whitney.org/api/artworks",
+        env="WHITNEY_API_BASE_URL",
+    )
+    whitney_user_agent: str = Field(default="Whitney-ArtDownloadBot/1.0", env="WHITNEY_USER_AGENT")
+    # No documented rate limit — self-throttled conservatively (see docs/whitney.md §9).
+    whitney_rate_limit: float = Field(default=1.0, env="WHITNEY_RATE_LIMIT")
 
     museum_queries: MuseumQuerySettings = Field(
         default_factory=MuseumQuerySettings,
@@ -388,6 +412,15 @@ class Settings(BaseSettings):
                 name="Los Angeles County Museum of Art (LACMA)",
                 # api_key intentionally omitted — no authentication required
             ),
+            "philamuseum": MuseumConfig(
+                api_base_url="https://www.philamuseum.org",
+                user_agent=self.philamuseum_user_agent,
+                rate_limit=self.philamuseum_rate_limit,
+                contact_email=self.default_contact_email,
+                code="philamuseum",
+                name="Philadelphia Museum of Art",
+                # api_key intentionally omitted — no authentication required
+            ),
             "harvard": MuseumConfig(
                 api_base_url=self.harvard_api_base_url,
                 user_agent=self.harvard_user_agent,
@@ -419,6 +452,33 @@ class Settings(BaseSettings):
                 # Not in artserve_shared.museums (sibling package unresolved in this
                 # checkout) — passed directly since MuseumConfig allows extra kwargs.
                 name="Kunstmuseum Basel",
+                # api_key intentionally omitted — no authentication required
+            ),
+            "walters": MuseumConfig(
+                api_base_url=(
+                    "https://raw.githubusercontent.com/WaltersArtMuseum/"
+                    "api-thewalters-org/main"
+                ),
+                user_agent=self.walters_user_agent,
+                rate_limit=self.walters_rate_limit,
+                contact_email=self.default_contact_email,
+                code="walters",
+                # Not in artserve_shared.museums (sibling package unresolved in this
+                # checkout) — passed directly since MuseumConfig allows extra kwargs.
+                name="The Walters Art Museum",
+                use_data_dump=True,
+                data_dump_path=self.data_dir / "walters" / "csvs",
+                # api_key intentionally omitted — no authentication required (§7)
+            ),
+            "whitney": MuseumConfig(
+                api_base_url=self.whitney_api_base_url,
+                user_agent=self.whitney_user_agent,
+                rate_limit=self.whitney_rate_limit,
+                contact_email=self.default_contact_email,
+                code="whitney",
+                # Not in artserve_shared.museums (sibling package unresolved in this
+                # checkout) — passed directly since MuseumConfig allows extra kwargs.
+                name="Whitney Museum of American Art",
                 # api_key intentionally omitted — no authentication required
             ),
         }
@@ -481,9 +541,12 @@ class Settings(BaseSettings):
             "tepapa": self.data_dir / "tepapa",
             "belvedere": self.data_dir / "belvedere",
             "lacma": self.data_dir / "lacma",
+            "philamuseum": self.data_dir / "philamuseum",
             "harvard": self.data_dir / "harvard",
             "getty": self.data_dir / "getty",
             "kunstmuseumbasel": self.data_dir / "kunstmuseumbasel",
+            "walters": self.data_dir / "walters",
+            "whitney": self.data_dir / "whitney",
         }
 
         for museum, base_dir in self.museum_dirs.items():

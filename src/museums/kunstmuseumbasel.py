@@ -6,7 +6,7 @@ by a Next.js app with the full record embedded as JSON in a
 
     GET https://sammlung.kunstmuseumbasel.ch/{lng}/collection/item/{id}
 
-See docs/kunstmuseum-basel.md for the full writeup this implementation is
+See docs/kunstmuseumbasel.md for the full writeup this implementation is
 based on. Key constraints from that research:
 
   - No auth required.
