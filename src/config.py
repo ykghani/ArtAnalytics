@@ -251,14 +251,15 @@ class Settings(BaseSettings):
     kunstmuseumbasel_user_agent: str = Field(
         default="KunstmuseumBasel-ArtDownloadBot/1.0", env="KUNSTMUSEUMBASEL_USER_AGENT"
     )
-    # No documented rate limit or robots.txt Crawl-delay — self-throttled
-    # conservatively, similar to CMA's per-item rate (see docs/kunstmuseumbasel.md §9).
-    kunstmuseumbasel_rate_limit: float = Field(default=80.0, env="KUNSTMUSEUMBASEL_RATE_LIMIT")
+    # No documented rate limit or robots.txt Crawl-delay (docs/kunstmuseumbasel.md
+    # §9). Every swept ID pays this delay, 404 gaps included, so a large value
+    # makes the sweep take months and trips the loop's stall detector.
+    kunstmuseumbasel_rate_limit: float = Field(default=1.5, env="KUNSTMUSEUMBASEL_RATE_LIMIT")
     # Upper bound for the sequential numeric-ID sweep (see docs/kunstmuseumbasel.md
     # §3) — not a real collection total, just a fixed, raiseable cap on how far a
     # discovery run walks. Comfortably above the highest observed real ID (85838).
     kunstmuseumbasel_max_sweep_id: int = Field(
-        default=150000, env="KUNSTMUSEUMBASEL_MAX_SWEEP_ID"
+        default=95000, env="KUNSTMUSEUMBASEL_MAX_SWEEP_ID"
     )
 
     walters_user_agent: str = Field(default="Walters-ArtDownloadBot/1.0", env="WALTERS_USER_AGENT")
