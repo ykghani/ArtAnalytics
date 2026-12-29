@@ -10,7 +10,11 @@ from .models import Base
 
 class Database:
     def __init__(self, db_path: Path):
-        self.engine = create_engine(f"sqlite:///{db_path}", echo=False)
+        # Downloads run in parallel against one SQLite file; wait out another
+        # process's lock instead of failing after sqlite3's 5-second default.
+        self.engine = create_engine(
+            f"sqlite:///{db_path}", echo=False, connect_args={"timeout": 60}
+        )
         self._SessionFactory = sessionmaker(bind=self.engine)
 
     def create_tables(self):

@@ -2,8 +2,10 @@
 
 API: https://api.wellcomecollection.org/catalogue/v2/images
   - No authentication required
-  - Pagination via cursor (pageAfter param extracted from nextPage URL)
-  - License: mostly CC-BY (not CC0/public domain, but freely downloadable)
+  - Pagination by page number (followed from the nextPage URL)
+  - Only the first 10,000 matches are served; page 101 returns a 400. The rest
+    needs Wellcome's catalogue snapshot, so a full crawl here stops with an error.
+  - License: mostly CC-BY; requests filter to pdm and cc0
   - IIIF image URL: https://iiif.wellcomecollection.org/image/{id}/full/max/0/default.jpg
 """
 import re
@@ -165,38 +167,39 @@ class WellcomeClient(MuseumAPIClient):
         resp.raise_for_status()
         return {"total_objects": resp.json().get("totalResults", 0)}
 
-    def _extract_cursor(self, next_page_url: Optional[str]) -> Optional[str]:
-        """Extract pageAfter value from a nextPage URL."""
-        if not next_page_url:
-            return None
-        parsed = urlparse(next_page_url)
-        params = parse_qs(parsed.query)
-        cursors = params.get("pageAfter", [])
-        return cursors[0] if cursors else None
+    @staticmethod
+    def _next_page_number(next_page_url: str) -> int:
+        """Extract the page number from a nextPage URL."""
+        pages = parse_qs(urlparse(next_page_url).query).get("page", [])
+        if not pages or not pages[0].isdigit():
+            raise ValueError(f"Wellcome: no page number in nextPage URL {next_page_url!r}")
+        return int(pages[0])
+
+    def _fetch_page(self, page: int) -> Dict[str, Any]:
+        resp = self.session.get(
+            WELLCOME_IMAGES_URL,
+            params={"pageSize": 100, "page": page, "locations.license": "pdm,cc0"},
+        )
+        resp.raise_for_status()
+        return resp.json()
 
     def _iter_collection_impl(self, **params) -> Iterator[ArtworkMetadata]:
-        page_size = 100
-        cursor = None
-        if self.progress_tracker and isinstance(self.progress_tracker, WellcomeProgressTracker):
-            cursor = self.progress_tracker.state.next_cursor
+        tracker = (
+            self.progress_tracker
+            if isinstance(self.progress_tracker, WellcomeProgressTracker)
+            else None
+        )
+        saved = tracker.state.next_cursor if tracker else None
+        page = int(saved) if saved and saved.isdigit() else 1
 
-        request_params: Dict[str, Any] = {"pageSize": page_size}
-        if cursor:
-            request_params["pageAfter"] = cursor
-
-        resp = self.session.get(WELLCOME_IMAGES_URL, params=request_params)
-        resp.raise_for_status()
-        body = resp.json()
-
-        if self.progress_tracker and isinstance(self.progress_tracker, WellcomeProgressTracker):
-            self.progress_tracker.state.total_objects = body.get("totalResults", 0)
-
+        body = self._fetch_page(page)
+        if tracker:
+            tracker.state.total_objects = body.get("totalResults", 0)
         self.logger.info(f"Wellcome: totalResults={body.get('totalResults', '?')}")
 
         while True:
             for item in body.get("results") or []:
-                image_id = item.get("id", "")
-                if self.progress_tracker and self.progress_tracker.is_processed(image_id):
+                if tracker and tracker.is_processed(item.get("id", "")):
                     continue
                 metadata = self.artwork_factory.create_metadata(item)
                 if metadata:
@@ -205,24 +208,15 @@ class WellcomeClient(MuseumAPIClient):
             next_page = body.get("nextPage")
             if not next_page:
                 break
+            page = self._next_page_number(next_page)
 
-            cursor = self._extract_cursor(next_page)
-            if not cursor:
-                break
+            if tracker:
+                tracker.state.next_cursor = str(page)
+                tracker.force_save()
 
-            if self.progress_tracker and isinstance(self.progress_tracker, WellcomeProgressTracker):
-                self.progress_tracker.state.next_cursor = cursor
-                self.progress_tracker.force_save()
-
-            self.logger.progress(f"Wellcome: fetching next page (cursor={cursor[:20]}…)")
+            self.logger.progress(f"Wellcome: fetching page {page}")
             time.sleep(self.museum_info.rate_limit)
-
-            resp = self.session.get(
-                WELLCOME_IMAGES_URL,
-                params={"pageSize": page_size, "pageAfter": cursor},
-            )
-            resp.raise_for_status()
-            body = resp.json()
+            body = self._fetch_page(page)
 
     def _get_artwork_details_impl(self, artwork_id: str) -> Optional[ArtworkMetadata]:
         url = f"{self.museum_info.base_url}/images/{artwork_id}"

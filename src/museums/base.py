@@ -103,12 +103,15 @@ class MuseumAPIClient(ABC):
         """
         Main interface for iterating through a museum's collection.
         Each museum client implements its own _iter_collection_impl method.
+
+        Errors propagate: running out of items means "end of collection" to the
+        caller, so swallowing one here would report a cut-short crawl as done.
         """
         try:
             yield from self._iter_collection_impl(**params)
         except Exception as e:
             logging.error(f"Error iterating through collection: {e}")
-            return
+            raise
 
     @abstractmethod
     def _iter_collection_impl(self, **params) -> Iterator[ArtworkMetadata]:
