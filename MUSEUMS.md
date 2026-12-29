@@ -14,7 +14,7 @@ This document covers all 11 supported museum sources — data types, authenticat
 | `mia` | Minneapolis Institute of Art | None | No | None | Bucket | 90K |
 | `smk` | Statens Museum for Kunst | None | No | 1.0 s | Offset | 50K |
 | `nga` | National Gallery of Art | None | No | 5.0 s | CSV (in-memory) | 60K |
-| `wellcome` | Wellcome Collection | None | No | 1.0 s | Cursor | 30K |
+| `wellcome` | Wellcome Collection | None | No | 1.0 s | Page number | 30K |
 | `loc` | Library of Congress | None | No | 0.5 s | Page number | 1M+ |
 | `rijks` | Rijksmuseum | Query param | **Yes** | 1.0 s | Offset | 360K |
 | `tepapa` | Te Papa Tongarewa | Header | **Yes** | 0.2 s | POST offset | 200K |
@@ -102,7 +102,7 @@ Rate limits can be overridden via environment variables (e.g. `RIJKS_RATE_LIMIT=
 - **Data source:** REST API (`https://api.wellcomecollection.org/catalogue/v2/images`)
 - **Image URL:** IIIF — `https://iiif.wellcomecollection.org/image/{id}/full/max/0/default.jpg`
 - **Public domain:** Most items are **CC-BY, not CC0/public domain**. Only records with `license_id == "pdm"` or `"cc0"` are marked `is_public_domain=True`. The downloader downloads all images but sets the flag accordingly — check `is_public_domain` before redistribution.
-- **Pagination:** Cursor-based — the `nextPage` URL contains a `pageAfter` parameter that is extracted and passed on the next request. The cursor string is persisted so downloads can be resumed.
+- **Pagination:** Page-number based, followed from the `nextPage` URL and saved so downloads can resume. The API only serves the first 10,000 matches (page 101 returns a 400), so a crawl stops there with an error; the remainder needs [the catalogue snapshot](https://developers.wellcomecollection.org/docs/datasets).
 - **Page size:** 100 items per request
 - **Gotcha:** The majority of Wellcome images are freely viewable and downloadable under CC-BY, but are **not** public domain. If your downstream use requires public-domain-only images, filter by `is_public_domain=True` in the database.
 
@@ -198,7 +198,7 @@ All downloaders checkpoint progress to a JSON file in `data/{museum}/progress/`.
 | Museum | Resume key |
 |--------|-----------|
 | `nga` | `last_index` (row index into joined CSV) |
-| `wellcome` | `next_cursor` (opaque cursor string) |
+| `wellcome` | `next_cursor` (page number) |
 | `loc` | `last_page` (1-indexed page number) |
 | `rijks` | `last_page` (1-indexed page number) |
 | `tepapa` | `last_from` (0-indexed offset) |

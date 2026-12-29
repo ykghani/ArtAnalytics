@@ -1,4 +1,5 @@
 from abc import ABC
+import copy
 import json
 from pathlib import Path
 from typing import Dict, Set, Union, List, Any, Optional
@@ -40,6 +41,10 @@ class LRUCache:
                 # Remove oldest (first item)
                 self.cache.popitem(last=False)
 
+    def discard(self, key: str) -> None:
+        """Remove key if present."""
+        self.cache.pop(key, None)
+
     def __contains__(self, key: str) -> bool:
         """Check if key exists in cache."""
         return key in self.cache
@@ -54,6 +59,8 @@ class LRUCache:
 
 class BaseProgressTracker(ABC):
     """Manages download progress tracking and reporting with memory-efficient caching."""
+
+    _ID_FIELDS = ("processed_ids", "success_ids", "failed_ids", "error_log")
 
     def __init__(
         self,
@@ -187,6 +194,27 @@ class BaseProgressTracker(ABC):
         if self._pending_saves > 0:
             self._save_progress()
             self._pending_saves = 0
+
+    def snapshot_position(self) -> Dict[str, Any]:
+        """Copy the museum-specific resume fields (page, offset, cursor, ...)."""
+        return {
+            name: copy.copy(value)
+            for name, value in vars(self.state).items()
+            if name not in self._ID_FIELDS
+        }
+
+    def rewind(self, position: Dict[str, Any], unsaved_ids: List[str]) -> None:
+        """Return to `position` and forget ids that never reached the database,
+        so that a resumed run fetches them again."""
+        for name, value in position.items():
+            setattr(self.state, name, value)
+        for artwork_id in map(str, unsaved_ids):
+            self.state.processed_ids.discard(artwork_id)
+            self.state.success_ids.discard(artwork_id)
+            self.state.failed_ids.discard(artwork_id)
+            self.processed_cache.discard(artwork_id)
+        self._save_progress()
+        self._pending_saves = 0
 
     def is_processed(self, artwork_id: str) -> bool:
         """

@@ -108,7 +108,7 @@ class GETTYClient(MuseumAPIClient):
                 data = self._sparql_query(query)
             except Exception as e:
                 self.logger.error(f"Getty: SPARQL query failed at offset {offset}: {e}")
-                break
+                raise
 
             bindings = data.get("results", {}).get("bindings", [])
             if not bindings:

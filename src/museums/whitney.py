@@ -119,7 +119,7 @@ class WHITNEYClient(MuseumAPIClient):
                 data = self._list_page(page=page, per_page=per_page)
             except Exception as e:
                 self.logger.error(f"Whitney: request failed for page {page}: {e}")
-                break
+                raise
 
             if not recorded_total and self.progress_tracker and isinstance(
                 self.progress_tracker, WHITNEYProgressTracker

@@ -176,7 +176,7 @@ class PHILAMUSEUMClient(MuseumAPIClient):
                 ids = self._fetch_sitemap_ids(index)
             except Exception as e:
                 self.logger.error(f"PMA: failed to fetch sitemap {index}: {e}")
-                break
+                raise
             self.logger.progress(f"PMA: sitemap {index}/{PHILAMUSEUM_SITEMAP_COUNT}: {len(ids)} objects")
             if tracker and index == start_index:
                 offset0 = start_offset

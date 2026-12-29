@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from typing import Optional, Dict, List, Any
 from pathlib import Path
 import requests
+from sqlalchemy.exc import OperationalError
 
 from ..config import Settings, settings
 from ..database.database import Database
@@ -24,6 +25,10 @@ from artserve_shared.quality_scoring import (
     calculate_quality_scores_for_all_displays,
     calculate_average_quality_score,
 )
+
+
+class IncompleteDownloadError(RuntimeError):
+    """The run stopped before the end of the collection."""
 
 
 class ArtworkDownloader:
@@ -59,6 +64,8 @@ class ArtworkDownloader:
         self._total_size_bytes = 0
         self._download_images = False
         self._reached_end = False
+        self._stop_reason: Optional[str] = None
+        self._saved_position: Dict[str, Any] = {}
 
         # Initialize database and museums (one-time setup)
         self.db = Database(settings.database_path)
@@ -222,6 +229,9 @@ class ArtworkDownloader:
         # Track successful downloads for limit enforcement
         successful_downloads = 0
 
+        # Last resume point with everything before it committed
+        self._saved_position = self.progress_tracker.snapshot_position()
+
         try:
             artwork_iterator = self.client.iter_collection(**params)
 
@@ -240,6 +250,14 @@ class ArtworkDownloader:
 
                     try:
                         artwork = next(artwork_iterator, None)
+                    except Exception as e:
+                        # A generator that raised is finished: calling next() on
+                        # it again would look like the end of the collection.
+                        self._process_batch(artwork_repo, batch_buffer, download_images)
+                        batch_buffer.clear()
+                        raise self._incomplete(f"collection listing failed: {e}") from e
+
+                    try:
                         if artwork is None:
                             # Process remaining batch before ending
                             if batch_buffer:
@@ -249,7 +267,9 @@ class ArtworkDownloader:
                             self._reached_end = True
                             break
 
-                        if self.progress_tracker.is_processed(artwork.id):
+                        if self.progress_tracker.is_processed(artwork.id) or any(
+                            m.id == artwork.id for m, _, _ in batch_buffer
+                        ):
                             self.logger.debug(f"Skipping processed art ID: {artwork.id}")
                             continue
 
@@ -278,6 +298,9 @@ class ArtworkDownloader:
 
                             time.sleep(self.error_rate_delay)
 
+                    except IncompleteDownloadError:
+                        raise
+
                     except Exception as e:
                         consecutive_errors += 1
                         self.logger.error(f"Error in main download loop: {e}")
@@ -297,6 +320,12 @@ class ArtworkDownloader:
             summary = self._generate_summary_report()
             self._log_summary(summary)
             self._write_run_summary(summary)
+
+    def _incomplete(self, reason: str) -> IncompleteDownloadError:
+        """Record why the run stopped early and build the error to raise."""
+        self._stop_reason = reason
+        self.logger.error(f"Stopping before end of collection: {reason}")
+        return IncompleteDownloadError(reason)
 
     def _prepare_artwork(
         self,
@@ -371,7 +400,7 @@ class ArtworkDownloader:
                 artwork_metadata.quality_scores = quality_scores
                 artwork_metadata.quality_score = calculate_average_quality_score(quality_scores)
 
-            self.progress_tracker.log_status(artwork_metadata.id, "success")
+            # Not logged as a success yet: that waits for the database commit.
             self.logger.artwork(f"Prepared artwork for batch: {artwork_info}")
 
             return (artwork_metadata, self.client.museum_info.code, image_path)
@@ -388,24 +417,41 @@ class ArtworkDownloader:
         batch_buffer: List[tuple[ArtworkMetadata, str, Optional[str]]],
         download_images: bool
     ) -> None:
-        """Process a batch of artworks with a single database commit."""
+        """Process a batch of artworks with a single database commit.
+
+        An artwork is logged as a success only once it is committed. If the
+        database itself is failing, rewind to the last committed point and stop
+        rather than crawl on without saving anything.
+        """
         if not batch_buffer:
             return
+
+        unsaved = {metadata.id: metadata for metadata, _, _ in batch_buffer}
+
+        def mark_saved(metadata: ArtworkMetadata) -> None:
+            self.progress_tracker.log_status(metadata.id, "success")
+            unsaved.pop(metadata.id, None)
+
+        def stop(error: Exception) -> IncompleteDownloadError:
+            self.progress_tracker.rewind(self._saved_position, list(unsaved))
+            return self._incomplete(f"could not save to the database: {error}")
 
         try:
             self.logger.progress(f"Processing batch of {len(batch_buffer)} artworks...")
             score_batch(artwork_repo, batch_buffer, self.settings, self.logger)
             artwork_repo.bulk_create_or_update(batch_buffer, commit=True)
             self.logger.progress(f"Successfully committed batch of {len(batch_buffer)} artworks")
-
-            # Update progress tracker (batch write)
             for metadata, _, _ in batch_buffer:
-                self.progress_tracker.log_status(metadata.id, "success")
+                mark_saved(metadata)
 
         except Exception as e:
             self.logger.error(f"Failed to process batch: {e}")
-            # Try to process individually as fallback
+            # Without a rollback the session refuses all further work and keeps
+            # its lock on the database, blocking every other download too.
+            artwork_repo.session.rollback()
+
             self.logger.progress("Attempting individual processing as fallback...")
+            failures: Dict[str, Exception] = {}
             for metadata, museum_code, image_path in batch_buffer:
                 try:
                     artwork_repo.create_or_update_artwork(
@@ -413,9 +459,24 @@ class ArtworkDownloader:
                         museum_code=museum_code,
                         image_path=image_path
                     )
+                    mark_saved(metadata)
+                except OperationalError as db_error:
+                    artwork_repo.session.rollback()
+                    raise stop(db_error) from db_error
                 except Exception as individual_error:
+                    artwork_repo.session.rollback()
                     self.logger.error(f"Failed to process {metadata.id}: {individual_error}")
-                    self._handle_error(metadata.id, str(individual_error))
+                    failures[metadata.id] = individual_error
+
+            # One bad record is that record's problem; all of them is ours.
+            if len(failures) == len(batch_buffer) > 1:
+                last_error = failures[batch_buffer[-1][0].id]
+                raise stop(last_error) from last_error
+
+            for artwork_id, error in failures.items():
+                self._handle_error(artwork_id, str(error))
+
+        self._saved_position = self.progress_tracker.snapshot_position()
 
     def _process_page(self, artworks: List[Dict[str, Any]]) -> None:
         """Process a page of artwork data."""
@@ -461,6 +522,7 @@ class ArtworkDownloader:
         report = {
             "museum_code": self.client.museum_info.code,
             "reached_end_of_collection": self._reached_end,
+            "stop_reason": self._stop_reason,
             "completed_at": datetime.now(timezone.utc).isoformat(),
             "download_mode": "images + metadata" if self._download_images else "metadata only (set DOWNLOAD_IMAGES=true to download images)",
             "total_processed": stats["total_processed"],
